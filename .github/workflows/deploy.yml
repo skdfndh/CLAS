@@ -25,7 +25,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_OWNER: amyjinru
+  IMAGE_OWNER: skdfndh
 
 jobs:
   changes:
@@ -291,10 +291,13 @@ jobs:
     # 独立上限；任务总时限略高于它们的和，确保失败时仍能采集诊断。
     timeout-minutes: 60
     env:
-      SERVER_HOST: 8.141.112.182
-      SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
-      GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
-      GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+      SERVER_HOST: ${{ vars.CLAS_SERVER_HOST }}
+      SERVER_USER: ${{ vars.CLAS_SERVER_USER }}
+      CLAS_PUBLIC_URL: ${{ vars.CLAS_PUBLIC_URL }}
+      CLAS_CORS_ALLOWED_ORIGINS: ${{ vars.CLAS_CORS_ALLOWED_ORIGINS }}
+      DEPLOY_SSH_KEY: ${{ secrets.CLAS_SSH_PRIVATE_KEY }}
+      GHCR_USERNAME: ${{ github.actor }}
+      GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       MYSQL_PASSWORD: ${{ secrets.MYSQL_PASSWORD }}
       JWT_SECRET: ${{ secrets.JWT_SECRET }}
       CLAS_INTERNAL_API_KEY: ${{ secrets.CLAS_INTERNAL_API_KEY }}
@@ -318,7 +321,11 @@ jobs:
 
       - name: Prepare secret deployment input
         run: |
-          test -n "$SSH_PASSWORD" || { echo 'SSH_PASSWORD is required'; exit 1; }
+          test -n "$SERVER_HOST" || { echo 'CLAS_SERVER_HOST is required'; exit 1; }
+          test -n "$SERVER_USER" || { echo 'CLAS_SERVER_USER is required'; exit 1; }
+          test -n "$CLAS_PUBLIC_URL" || { echo 'CLAS_PUBLIC_URL is required'; exit 1; }
+          test -n "$CLAS_CORS_ALLOWED_ORIGINS" || { echo 'CLAS_CORS_ALLOWED_ORIGINS is required'; exit 1; }
+          test -n "$DEPLOY_SSH_KEY" || { echo 'CLAS_SSH_PRIVATE_KEY is required'; exit 1; }
           test -n "$GHCR_USERNAME" || { echo 'GHCR_USERNAME is required'; exit 1; }
           test -n "$GHCR_TOKEN" || { echo 'GHCR_PULL_TOKEN is required'; exit 1; }
           test -n "$MYSQL_PASSWORD" || { echo 'MYSQL_PASSWORD is required'; exit 1; }
@@ -341,11 +348,17 @@ jobs:
           FORBIDDEN_WORDS=$FORBIDDEN_WORDS
           CLAS_DEMO_ACCESS_PASSWORD=$CLAS_DEMO_ACCESS_PASSWORD
           CLAS_IMAGE_TAG=$CLAS_IMAGE_TAG
+          CLAS_PUBLIC_URL=$CLAS_PUBLIC_URL
+          CLAS_CORS_ALLOWED_ORIGINS=$CLAS_CORS_ALLOWED_ORIGINS
           CLAS_STOP_LEGACY_NGINX=true
           EOF
 
-      - name: Install SSH client
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+      - name: Configure deployment key
+        shell: bash
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$RUNNER_TEMP/clas_deploy_key"
+          chmod 600 "$RUNNER_TEMP/clas_deploy_key"
 
       - name: Wait for server SSH recovery
         shell: bash
@@ -354,9 +367,9 @@ jobs:
           # SCP retry window. Wait for a complete SSH handshake before trying
           # to transfer deployment inputs, while still failing deterministically
           # if the host remains unavailable.
-          ssh_options="-o StrictHostKeyChecking=no -o ConnectTimeout=20 -o ConnectionAttempts=1 -o ServerAliveInterval=15 -o ServerAliveCountMax=8"
+          ssh_options="-i $RUNNER_TEMP/clas_deploy_key -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ConnectionAttempts=1 -o ServerAliveInterval=15 -o ServerAliveCountMax=8"
           for attempt in $(seq 1 20); do
-            if sshpass -p "$SSH_PASSWORD" ssh $ssh_options "root@${SERVER_HOST}" 'exit 0'; then
+            if ssh $ssh_options "${SERVER_USER}@${SERVER_HOST}" 'exit 0'; then
               echo "Server SSH is ready (attempt ${attempt}/20)."
               exit 0
             fi
@@ -371,11 +384,11 @@ jobs:
       - name: Recover k3s control plane
         run: |
           deploy_env="/tmp/clas-deploy.env"
-          ssh_options="-o StrictHostKeyChecking=no -o ConnectTimeout=20 -o ConnectionAttempts=2 -o ServerAliveInterval=15 -o ServerAliveCountMax=8"
+          ssh_options="-i $RUNNER_TEMP/clas_deploy_key -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ConnectionAttempts=2 -o ServerAliveInterval=15 -o ServerAliveCountMax=8"
           retry_scp() {
             local attempt
             for attempt in $(seq 1 8); do
-              if sshpass -p "$SSH_PASSWORD" scp $ssh_options "$1" "$2"; then
+              if scp $ssh_options "$1" "$2"; then
                 return 0
               fi
               if [ "$attempt" -lt 8 ]; then
@@ -386,10 +399,10 @@ jobs:
             echo "SSH transfer failed after 8 attempts: $1" >&2
             return 1
           }
-          retry_scp "$RUNNER_TEMP/clas-deploy.env" "root@${SERVER_HOST}:$deploy_env"
+          retry_scp "$RUNNER_TEMP/clas-deploy.env" "${SERVER_USER}@${SERVER_HOST}:$deploy_env"
           # 控制面恢复本身也必须有边界；否则 systemctl 或 SSH 会话卡住时，
           # 后续 deploy.sh 的超时保护永远不会被执行。
-          timeout 600s sshpass -p "$SSH_PASSWORD" ssh $ssh_options "root@${SERVER_HOST}" 'bash -s' <<'REMOTE'
+          timeout 600s ssh $ssh_options "${SERVER_USER}@${SERVER_HOST}" 'bash -s' <<'REMOTE'
           set -euo pipefail
           deploy_env="/tmp/clas-deploy.env"
           set -a
@@ -461,11 +474,11 @@ jobs:
         run: |
           deploy_env="/tmp/clas-deploy.env"
           image_archive="/tmp/clas-images-${CLAS_IMAGE_TAG}.tar.gz"
-          ssh_options="-o StrictHostKeyChecking=no -o ConnectTimeout=20 -o ConnectionAttempts=2 -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
+          ssh_options="-i $RUNNER_TEMP/clas_deploy_key -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ConnectionAttempts=2 -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
           retry_image_transfer() {
             local attempt
             for attempt in $(seq 1 8); do
-              if sshpass -p "$SSH_PASSWORD" scp $ssh_options "$RUNNER_TEMP/clas-images/clas-images-${CLAS_IMAGE_TAG}.tar.gz" "root@${SERVER_HOST}:$image_archive"; then
+              if scp $ssh_options "$RUNNER_TEMP/clas-images/clas-images-${CLAS_IMAGE_TAG}.tar.gz" "${SERVER_USER}@${SERVER_HOST}:$image_archive"; then
                 return 0
               fi
               if [ "$attempt" -lt 8 ]; then
@@ -477,7 +490,7 @@ jobs:
             return 1
           }
           retry_image_transfer
-          sshpass -p "$SSH_PASSWORD" ssh $ssh_options "root@${SERVER_HOST}" 'bash -s' <<'REMOTE'
+          ssh $ssh_options "${SERVER_USER}@${SERVER_HOST}" 'bash -s' <<'REMOTE'
           set -euo pipefail
           deploy_env="/tmp/clas-deploy.env"
           set -a
@@ -487,7 +500,7 @@ jobs:
           image_archive="/tmp/clas-images-${CLAS_IMAGE_TAG}.tar.gz"
           trap 'rm -f "$deploy_env" "$image_archive"' EXIT
           if [ ! -d /opt/clas-k8s/.git ]; then
-            git clone --no-checkout --origin upstream https://github.com/Amyjinru/CLAS.git /opt/clas-k8s
+            git clone --no-checkout --origin upstream https://github.com/skdfndh/CLAS.git /opt/clas-k8s
           fi
           cd /opt/clas-k8s
           git sparse-checkout init --no-cone
@@ -508,9 +521,9 @@ jobs:
       - name: Remove temporary server deployment inputs
         if: always()
         run: |
-          sshpass -p "$SSH_PASSWORD" ssh \
-            -o StrictHostKeyChecking=no -o ConnectTimeout=15 \
-            "root@${SERVER_HOST}" \
+          ssh -i "$RUNNER_TEMP/clas_deploy_key" \
+            -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 \
+            "${SERVER_USER}@${SERVER_HOST}" \
             "rm -f /tmp/clas-deploy.env /tmp/clas-images-${CLAS_IMAGE_TAG}.tar.gz /tmp/clas-quiesce-apps.sh" || true
 
       - name: Collect server deployment diagnostics
@@ -519,10 +532,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/k8s-diagnostics"
           # 故障主机可能仍能建立 TCP 连接却无法完成 SSH 会话。诊断采集必须
           # 有独立上限，否则失败发布会永远占用生产发布队列。
-          timeout 120s sshpass -p "$SSH_PASSWORD" scp -r \
-            -o StrictHostKeyChecking=no -o ConnectTimeout=15 \
+          timeout 120s scp -i "$RUNNER_TEMP/clas_deploy_key" -r \
+            -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 \
             -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-            "root@${SERVER_HOST}:/opt/clas-k8s/artifacts/k8s-diagnostics/." "$RUNNER_TEMP/k8s-diagnostics/" || true
+            "${SERVER_USER}@${SERVER_HOST}:/opt/clas-k8s/artifacts/k8s-diagnostics/." "$RUNNER_TEMP/k8s-diagnostics/" || true
 
       - name: Upload deployment diagnostics
         if: always()

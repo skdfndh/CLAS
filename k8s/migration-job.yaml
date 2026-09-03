@@ -11,7 +11,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: migrate
-          image: ghcr.io/amyjinru/clas-database:REQUIRED_TAG
+          image: ghcr.io/skdfndh/clas-database:REQUIRED_TAG
           envFrom:
             - configMapRef: {name: clas-config}
             - secretRef: {name: clas-secrets}

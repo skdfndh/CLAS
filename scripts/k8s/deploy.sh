@@ -4,7 +4,8 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NAMESPACE="${CLAS_NAMESPACE:-clas}"
 IMAGE_TAG="${CLAS_IMAGE_TAG:-${1:-}}"
-PUBLIC_URL="${CLAS_PUBLIC_URL:-http://8.141.112.182}"
+PUBLIC_URL="${CLAS_PUBLIC_URL:-}"
+CORS_ALLOWED_ORIGINS="${CLAS_CORS_ALLOWED_ORIGINS:-$PUBLIC_URL}"
 ARTIFACT_DIR="${CLAS_DEPLOY_ARTIFACT_DIR:-$PROJECT_ROOT/artifacts/k8s-diagnostics}"
 DATABASE_RESTORE_FILE="${CLAS_DATABASE_RESTORE_FILE:-}"
 STOP_LEGACY_NGINX="${CLAS_STOP_LEGACY_NGINX:-false}"
@@ -17,6 +18,15 @@ kubectl() {
 
 if [[ -z "$IMAGE_TAG" || "$IMAGE_TAG" == "latest" || ! "$IMAGE_TAG" =~ ^[0-9a-f]{7,64}$ ]]; then
   echo 'CLAS_IMAGE_TAG must be a Git SHA (7-64 lowercase hexadecimal characters), never latest.' >&2
+  exit 2
+fi
+
+if [[ ! "$PUBLIC_URL" =~ ^https?://[^[:space:]/]+(:[0-9]+)?$ ]]; then
+  echo 'CLAS_PUBLIC_URL must be an http(s) origin without a path.' >&2
+  exit 2
+fi
+if [[ -z "$CORS_ALLOWED_ORIGINS" || "$CORS_ALLOWED_ORIGINS" == *$'\n'* ]]; then
+  echo 'CLAS_CORS_ALLOWED_ORIGINS must be a non-empty, single-line origin list.' >&2
   exit 2
 fi
 
@@ -130,7 +140,12 @@ kubectl -n "$NAMESPACE" create secret docker-registry ghcr-pull-secret \
   --docker-server=ghcr.io --docker-username="$GHCR_USERNAME" --docker-password="$GHCR_TOKEN" \
   --dry-run=client -o yaml | kubectl apply -f -
 
-kubectl apply -f "$PROJECT_ROOT/k8s/configmap.yaml"
+rendered_dir="$(mktemp -d)"
+# CORS 的公网来源随部署目标变化；仅在服务器本地渲染，模板不保存真实地址。
+escaped_cors_origins="$(printf '%s' "$CORS_ALLOWED_ORIGINS" | sed -e 's/[\\&|]/\\&/g')"
+sed "s|REQUIRED_CORS_ALLOWED_ORIGINS|$escaped_cors_origins|g" \
+  "$PROJECT_ROOT/k8s/configmap.yaml" > "$rendered_dir/configmap.yaml"
+kubectl apply -f "$rendered_dir/configmap.yaml"
 kubectl -n "$NAMESPACE" create configmap clas-database-scripts \
   --from-file="$PROJECT_ROOT/database" \
   --dry-run=client -o yaml | kubectl apply -f -
@@ -158,7 +173,6 @@ if [[ -n "$DATABASE_RESTORE_FILE" ]]; then
     env MYSQL_PWD="$MYSQL_PASSWORD" mysql -uroot clas
 fi
 
-rendered_dir="$(mktemp -d)"
 sed "s/REQUIRED_TAG/$IMAGE_TAG/g" \
   "$PROJECT_ROOT/k8s/migration-job.yaml" > "$rendered_dir/migration-job.yaml"
 for manifest in frontend microservices microservices-gateway; do
