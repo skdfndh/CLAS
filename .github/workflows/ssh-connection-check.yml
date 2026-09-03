@@ -1,0 +1,42 @@
+name: Verify deployment SSH access
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-ssh:
+    name: Verify server key authentication
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      SERVER_HOST: ${{ vars.CLAS_SERVER_HOST }}
+      SERVER_USER: ${{ vars.CLAS_SERVER_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.CLAS_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Validate configuration
+        shell: bash
+        run: |
+          test -n "$SERVER_HOST" || { echo 'CLAS_SERVER_HOST is required.' >&2; exit 1; }
+          test -n "$SERVER_USER" || { echo 'CLAS_SERVER_USER is required.' >&2; exit 1; }
+          test -n "$DEPLOY_SSH_KEY" || { echo 'CLAS_SSH_PRIVATE_KEY is required.' >&2; exit 1; }
+
+      - name: Configure deployment key
+        shell: bash
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/clas_deploy_key"
+          chmod 600 "$HOME/.ssh/clas_deploy_key"
+
+      - name: Verify key-based server login
+        shell: bash
+        run: |
+          ssh -i "$HOME/.ssh/clas_deploy_key" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new \
+            -o ConnectTimeout=20 \
+            -o ConnectionAttempts=1 \
+            "$SERVER_USER@$SERVER_HOST" \
+            'test "$(id -un)" = root && echo "SSH key authentication verified"'
