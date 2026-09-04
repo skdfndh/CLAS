@@ -1,0 +1,72 @@
+name: Check CLAS deployment host
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Verify capacity and ingress port ownership
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SERVER_HOST: ${{ vars.CLAS_SERVER_HOST }}
+      SERVER_USER: ${{ vars.CLAS_SERVER_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.CLAS_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Validate configuration
+        shell: bash
+        run: |
+          test -n "$SERVER_HOST" || { echo 'CLAS_SERVER_HOST is required.' >&2; exit 1; }
+          test -n "$SERVER_USER" || { echo 'CLAS_SERVER_USER is required.' >&2; exit 1; }
+          test -n "$DEPLOY_SSH_KEY" || { echo 'CLAS_SSH_PRIVATE_KEY is required.' >&2; exit 1; }
+
+      - name: Configure deployment key
+        shell: bash
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/clas_deploy_key"
+          chmod 600 "$HOME/.ssh/clas_deploy_key"
+
+      - name: Check server capacity and CLAS ingress ports
+        shell: bash
+        run: |
+          ssh -i "$HOME/.ssh/clas_deploy_key" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new \
+            -o ConnectTimeout=20 \
+            "${SERVER_USER}@${SERVER_HOST}" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+
+          echo '== host =='
+          hostnamectl --static 2>/dev/null || hostname
+          echo '== memory =='
+          free -h
+          available_kib="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"
+          echo "MemAvailableKiB=${available_kib}"
+          echo '== disk =='
+          df -h /
+          echo '== runtime =='
+          command -v k3s || true
+          systemctl is-active k3s 2>/dev/null || true
+          command -v docker || true
+          systemctl is-active docker 2>/dev/null || true
+          echo '== listeners =='
+          ss -ltnp '( sport = :80 or sport = :443 )' || true
+
+          # 本项目同时运行数据库、缓存、五个 Java 微服务、网关和前端；
+          # 低于 6 GiB 可用内存会重复出现控制面和业务进程互相挤压的故障。
+          if [ "${available_kib:-0}" -lt 6291456 ]; then
+            echo 'BLOCKED: less than 6 GiB RAM is available for the Kubernetes deployment.' >&2
+            exit 20
+          fi
+
+          if ss -ltn '( sport = :80 or sport = :443 )' | grep -q LISTEN; then
+            echo 'BLOCKED: port 80 or 443 is already owned; do not replace another site without an explicit migration.' >&2
+            exit 21
+          fi
+
+          echo 'Preflight passed: the host has sufficient memory and CLAS ingress ports are free.'
+          REMOTE
