@@ -9,6 +9,11 @@ on:
       - '**/*.md'
   workflow_dispatch:
     inputs:
+      publish:
+        description: '确认在主分支完成预检后发布镜像并部署'
+        required: false
+        default: false
+        type: boolean
       force_test_failure:
         description: "仅用于验收流水线阻断能力，不会发布或部署"
         required: false
@@ -17,7 +22,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: clas-production
@@ -186,10 +190,20 @@ jobs:
             compose.log
           if-no-files-found: warn
 
-  publish:
-    name: Build and publish immutable images
+  preflight:
     needs: [verify, changes]
-    if: ${{ needs.changes.outputs.deploy == 'true' }}
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && !inputs.force_test_failure && needs.changes.outputs.deploy == 'true'
+    uses: ./.github/workflows/server-preflight.yml
+    secrets:
+      CLAS_SSH_PRIVATE_KEY: ${{ secrets.CLAS_SSH_PRIVATE_KEY }}
+
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    name: Build and publish immutable images
+    needs: [verify, changes, preflight]
+    if: needs.preflight.result == 'success' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
     runs-on: ubuntu-latest
     outputs:
       image_tag: ${{ steps.version.outputs.image_tag }}
