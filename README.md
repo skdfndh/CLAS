@@ -4,6 +4,8 @@
 
 CLAS（Comprehensive Life Assistant System）不是单一的点餐页面，而是一个可以完整演示「下单—履约—结算—评价—运营」链路的全栈项目。前端提供四端工作台，后端以角色、状态机、审计记录和接口权限保证业务协作可追踪。
 
+本仓库是 [Amyjinru/CLAS](https://github.com/Amyjinru/CLAS) 的协作分支，保留了个人部署验证相关的调整。了解业务可先读[系统架构](docs/architecture.md)，核对用例可查阅[综合测试报告](docs/CLAS-综合测试报告.md)。
+
 ## 项目亮点
 
 - 四角色协同：普通用户、商家、骑手和管理员使用同一账号体系，通过角色申请与切换进入各自工作台。
