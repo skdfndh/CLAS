@@ -17,7 +17,7 @@ spec:
         - name: ghcr-pull-secret
       containers:
         - name: backend
-          image: ghcr.io/amyjinru/clas-backend:REQUIRED_TAG
+          image: ghcr.io/skdfndh/clas-backend:REQUIRED_TAG
           ports:
             - containerPort: 8080
           envFrom:

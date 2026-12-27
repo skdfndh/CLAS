@@ -13,7 +13,7 @@ CLAS（Comprehensive Life Assistant System）不是单一的点餐页面，而�
 - 真实配送能力：附近任务按佣金、距离和智能路线排序；骑手支持多单配送、重新定位、配送时效、异常记录、收入流水、提现、小费和每日表现。
 - 双向协作沟通：用户可联系商家和骑手；骑手可在配送期间联系用户、通过隐私号码拨号，并与订单所属商家双向聊天。
 - 平台运营治理：管理员可审核商家/骑手申请、管理用户和订单、处理评价举报与申诉、审核提现，并查看统计仪表盘与运营数据。
-- 安全与工程化：JWT + RBAC、BCrypt、Redis 验证码、幂等支付、内容审核、数据库迁移、H2 集成测试、GitHub Actions 构建测试与云端自动部署。
+- 安全与工程化：JWT + RBAC、BCrypt、Redis 验证码、幂等支付、内容审核、数据库迁移、H2 集成测试、GitHub Actions 构建测试与云端手动部署。
 
 ## 业务全景
 
@@ -105,7 +105,7 @@ Spring Boot REST API
 │   ├── src/api/                     # 按领域划分的 API 客户端
 │   └── src/router/                  # 路由与角色访问控制
 ├── database/                        # MySQL 完整建库脚本与增量迁移
-├── .github/workflows/deploy.yml     # 构建、测试、自动部署工作流
+├── .github/workflows/deploy.yml     # 构建、测试、手动部署工作流
 ├── scripts/                         # 手动部署、数据初始化、烟雾测试辅助脚本
 ├── docs/                            # 项目文档
 └── openspec/                        # 需求、设计与任务变更记录
@@ -291,19 +291,13 @@ mvn -f backend/pom.xml -Dtest=RiderModuleIntegrationTest test
 
 ## CI/CD 与 k3s 部署
 
-推送到 `main` 分支后，GitHub Actions 工作流 `.github/workflows/deploy.yml` 会执行严格门禁：
+代码推送到 `main` 后执行后端、微服务、前端与 Compose 验证，纯文档改动跳过。验证不会登录服务器或发布镜像。
 
-```text
-push main
-  → 单体基线与四微服务 Maven 测试
-  → 前端 npm test + build
-  → 构建并推送 GHCR SHA 微服务镜像
-  → k3s 数据库迁移 Job
-  → 四服务与 API Gateway Deployment rollout
-  → http://8.141.112.182/api/health
-```
+确认目标主机、资源、数据备份和回退版本后，在 `main` 手动运行 `.github/workflows/deploy.yml` 并勾选默认关闭的 `publish`。保留 `force_test_failure` 关闭。流程按以下顺序执行。
 
-任一测试失败时，镜像构建、GHCR 推送和 k3s 部署均不会执行。前端和四服务镜像分别为 `ghcr.io/amyjinru/clas-frontend:<git-sha>` 及 `ghcr.io/amyjinru/clas-{iam,catalog,order,compat}:<git-sha>`；部署禁止使用 `latest`。工作流无论成功或失败都会上传测试报告、镜像摘要和 k3s 诊断日志。
+1. 测试通过后，调用 `server-preflight.yml` 只读检查主机。可用内存低于 6 GiB、80 或 443 端口在用或检查失败时停止。已有站点需另行评估端口归属，禁止自动停服。
+2. 预检通过后，发布以提交 SHA 标记的 `ghcr.io/skdfndh/clas-*` 镜像，随后执行 k3s 迁移、部署及健康检查。发布前确认镜像仓库与部署配置一致。
+3. 核对运行记录与 `CLAS_PUBLIC_URL` 对应的健康检查结果。独立预检通过不能替代本次发布的预检。
 
 首次云端准备使用 root 用户执行：
 
@@ -311,7 +305,7 @@ push main
 bash scripts/k8s/install-k3s.sh
 ```
 
-在 GitHub Actions Secrets 中配置以下值：`SSH_PASSWORD`（云服务器部署账户密码）、`GHCR_USERNAME`、`GHCR_PULL_TOKEN`、`MYSQL_PASSWORD`、`JWT_SECRET`、`CLAS_INTERNAL_API_KEY`、`RIDER_IDENTITY_ENCRYPTION_KEY`，以及按需配置的 `AMAP_WEB_SERVICE_KEY`、`DASHSCOPE_API_KEY`、`FORBIDDEN_WORDS`、`CLAS_DEMO_ACCESS_PASSWORD`。部署 Job 经 SSH 调用服务器本机 k3s，不再使用 kubeconfig Secret；镜像仍发布至 GHCR，并以 Git SHA 版本归档导入服务器。Secret 不得写入仓库或工作流日志。
+在 Actions Variables 中设置 `CLAS_SERVER_HOST`、`CLAS_SERVER_USER` 和 `CLAS_PUBLIC_URL`，按需配置 `CLAS_CORS_ALLOWED_ORIGINS`。在 Actions Secrets 中配置 `CLAS_SSH_PRIVATE_KEY`、`GHCR_USERNAME`、`GHCR_PULL_TOKEN`、`MYSQL_PASSWORD`、`JWT_SECRET`、`CLAS_INTERNAL_API_KEY`、`RIDER_IDENTITY_ENCRYPTION_KEY`，以及按需配置的 `AMAP_WEB_SERVICE_KEY`、`DASHSCOPE_API_KEY`、`FORBIDDEN_WORDS`、`CLAS_DEMO_ACCESS_PASSWORD`。部署 Job 经 SSH 调用服务器本机 k3s，不再使用 kubeconfig Secret；镜像仍发布至 GHCR，并以 Git SHA 版本归档导入服务器。Secret 不得写入仓库或工作流日志。
 
 手动部署已发布镜像时，配置同名环境变量后执行：
 
@@ -327,9 +321,9 @@ CLAS_IMAGE_TAG=<git-sha> CLAS_DATABASE_RESTORE_FILE=/opt/clas-backups/<时间戳
 
 未设置 `CLAS_DATABASE_RESTORE_FILE` 时，部署脚本绝不会导入或覆盖数据库。
 
-首次从旧 Nginx/systemd 服务切换到 k3s 时，可额外设置 `CLAS_STOP_LEGACY_NGINX=true`。脚本会等待新前后端 Pod 就绪后，才停用旧 Nginx 并启用 Ingress，避免旧服务掩盖健康检查结果。
+本分支部署默认保留宿主机 Nginx。需要迁移原有站点时单独制定切换和回退方案。
 
-部署清单位于 `k8s/`：MySQL 使用官方镜像和 `mysql-data` PVC；后端上传的商品图、店铺 Logo、用户头像和评价图片使用独立的 `uploads-data` PVC，挂载到 `/opt/clas/uploads`。两个卷均依赖当前单节点 k3s 的 `local-path` 存储，后端保持单副本；若迁移节点或扩展为多副本写入，应先备份数据并改用对象存储或支持 `ReadWriteMany` 的共享存储。Redis 是验证码等短期数据的易失缓存，不启用 AOF/RDB 持久化。云端部署工作树只稀疏检出 `k8s/`、`scripts/k8s/` 与 `database/`，不会下载 `openspec/`、`docs/` 和测试报告。后端使用 `/api/health` 作为 readiness/liveness probe，Ingress 在当前公网 IP `http://8.141.112.182/` 暴露前端。当前入口没有 DNS 域名，故仅提供 HTTP；获得域名后可在 `k8s/ingress.yaml` 增加 Host 与 TLS 配置。
+部署清单位于 `k8s/`：MySQL 使用官方镜像和 `mysql-data` PVC；后端上传的商品图、店铺 Logo、用户头像和评价图片使用独立的 `uploads-data` PVC，挂载到 `/opt/clas/uploads`。两个卷均依赖当前单节点 k3s 的 `local-path` 存储，后端保持单副本；若迁移节点或扩展为多副本写入，应先备份数据并改用对象存储或支持 `ReadWriteMany` 的共享存储。Redis 是验证码等短期数据的易失缓存，不启用 AOF/RDB 持久化。云端部署工作树只稀疏检出 `k8s/`、`scripts/k8s/` 与 `database/`，不会下载 `openspec/`、`docs/` 和测试报告。后端使用 `/api/health` 作为 readiness/liveness probe，入口以本次确认的 `CLAS_PUBLIC_URL` 为准，发布前核对 Ingress、域名和 TLS 配置。
 
 ## 文档与协作
 
@@ -337,7 +331,7 @@ CLAS_IMAGE_TAG=<git-sha> CLAS_DATABASE_RESTORE_FILE=/opt/clas-backups/<时间戳
 - `docs/`：项目过程文档与交付材料。
 - `openspec/changes/add-rider-delivery-system/`：骑手配送功能的需求、设计与任务记录。
 - `database/schema.sql` 与 `database/migration-*.sql`：完整数据库结构和增量演进脚本。
-- `.github/workflows/deploy.yml`：持续集成与自动部署的可审查流水线。
+- `.github/workflows/deploy.yml`：持续集成与手动部署的可审查流水线。
 
 ## 安全提示
 

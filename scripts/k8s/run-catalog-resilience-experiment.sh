@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NAMESPACE="${CLAS_NAMESPACE:-clas}"
-BASE_URL="${CLAS_BASE_URL:-http://8.141.112.182}"
+BASE_URL="${CLAS_BASE_URL:-}"
 MERCHANT_ID="${CLAS_MERCHANT_ID:-}"
 AUTH_TOKEN="${CLAS_AUTH_TOKEN:-}"
 RUN_ID="$(date '+%Y%m%d-%H%M%S')"
@@ -20,6 +20,11 @@ recover_on_exit() {
   fi
 }
 trap recover_on_exit EXIT INT TERM
+
+if [[ -z "$BASE_URL" ]]; then
+  echo 'CLAS_BASE_URL is required; do not fall back to a retired server address.' >&2
+  exit 2
+fi
 
 if [[ "${CLAS_CONFIRM_RESILIENCE_EXPERIMENT:-}" != 'run-order-catalog-failure-test' ]]; then
   echo 'Refusing to run the resilience experiment without explicit confirmation.' >&2
